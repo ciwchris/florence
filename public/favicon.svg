@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Florence Duomo">
+  <rect width="512" height="512" rx="96" fill="#f5ecdf"/>
+  <!-- base steps -->
+  <rect x="150" y="372" width="212" height="22" rx="6" fill="#6f7136"/>
+  <rect x="168" y="352" width="176" height="24" rx="5" fill="#7c7e3f"/>
+  <!-- drum -->
+  <rect x="186" y="300" width="140" height="56" fill="#c9622f"/>
+  <!-- dome -->
+  <path d="M182 304 C182 206 214 150 256 138 C298 150 330 206 330 304 Z" fill="#b5532a"/>
+  <!-- ribs -->
+  <g stroke="#f5ecdf" stroke-width="6" stroke-linecap="round" fill="none" opacity="0.85">
+    <path d="M256 142 L256 304"/>
+    <path d="M256 144 C230 170 214 240 210 304"/>
+    <path d="M256 144 C282 170 298 240 302 304"/>
+    <path d="M256 150 C246 180 240 250 240 304"/>
+    <path d="M256 150 C266 180 272 250 272 304"/>
+  </g>
+  <!-- lantern -->
+  <rect x="240" y="104" width="32" height="40" rx="3" fill="#bd8a33"/>
+  <path d="M236 106 Q256 84 276 106 Z" fill="#bd8a33"/>
+  <circle cx="256" cy="78" r="9" fill="#bd8a33"/>
+  <rect x="252" y="58" width="8" height="16" rx="3" fill="#bd8a33"/>
+</svg>

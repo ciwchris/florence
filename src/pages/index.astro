@@ -1,0 +1,352 @@
+---
+import Base from '../layouts/Base.astro';
+import data from '../data/places.json';
+import type { Place } from '../lib/types';
+
+const items = data.items as Place[];
+
+const CATS = [
+  { key: 'all', label: 'All' },
+  { key: 'sight', label: 'Sights' },
+  { key: 'food', label: 'Food & gelato' },
+  { key: 'wine', label: 'Wine' },
+  { key: 'restaurant', label: 'Eat' },
+  { key: 'daytrip', label: 'Day trips' },
+];
+
+const MOODS = ['foodie', 'wine', 'aperitivo', 'views', 'romantic', 'relaxed', 'active', 'culture', 'scenic', 'quick-bite'];
+
+function fmtDuration(min: number | null): string {
+  if (!min) return '';
+  if (min >= 240) return `${Math.round(min / 60)}h+ (outing)`;
+  if (min >= 90) return `~${(min / 60).toFixed(1).replace('.0', '')} h`;
+  return `~${min} min`;
+}
+function bookAhead(p: Place): boolean {
+  return /required/i.test(p.reservation);
+}
+---
+
+<Base>
+  <header class="masthead">
+    <div class="eyebrow">Our pocket guide</div>
+    <h1>Firenze<span class="accent"> &amp; around</span></h1>
+    <div class="tagline">What to do — by where you are, the time, and the mood.</div>
+    <div class="rule"></div>
+  </header>
+
+  <div class="controls">
+    <div class="chips" id="catChips" role="group" aria-label="Category">
+      {CATS.map((c) => (
+        <button class="chip" data-cat={c.key} aria-pressed={c.key === 'all' ? 'true' : 'false'}>{c.label}</button>
+      ))}
+    </div>
+    <div class="controls-row">
+      <button class="chip toggle" id="openNow" aria-pressed="false"><span class="dot"></span>Open now</button>
+      <button class="chip toggle" id="nearMe" aria-pressed="false">📍 Near me</button>
+      <span class="spacer"></span>
+      <div class="seg" role="group" aria-label="View">
+        <button id="viewList" aria-pressed="true">List</button>
+        <button id="viewMap" aria-pressed="false">Map</button>
+      </div>
+    </div>
+    <div class="chips moodbar" id="moodChips" role="group" aria-label="Mood">
+      {MOODS.map((m) => (
+        <button class="chip" data-mood={m} aria-pressed="false">{m}</button>
+      ))}
+    </div>
+  </div>
+
+  <div class="statusline" id="statusline"></div>
+
+  <div class="grid" id="grid">
+    {items.map((p) => (
+      <article
+        class={`card ${p.source === 'added' ? 'added' : ''}`}
+        data-id={p.id}
+        data-cat={p.category}
+        data-source={p.source}
+        data-moods={p.mood_tags.join(' ')}
+        data-lat={p.coords.lat}
+        data-lng={p.coords.lng}
+      >
+        <div class="card-head">
+          <div style="flex:1">
+            <h3>{p.name}</h3>
+            <div class="type">{p.type} · {p.neighborhood}</div>
+          </div>
+          {p.source === 'added' && <span class="badge suggested" title="Not on your original list">➕ suggested</span>}
+        </div>
+        <div class="meta-row">
+          {p.duration_min && <span><b>{fmtDuration(p.duration_min)}</b></span>}
+          {p.cost && <span>{p.cost}</span>}
+        </div>
+        <p class="why">{p.why}</p>
+        <div class="badges">
+          <span class="badge status js-status" data-hidden-text>{p.hours}</span>
+          {bookAhead(p) && <span class="badge resv">Book ahead</span>}
+          {p.mood_tags.slice(0, 3).map((m) => <span class="badge mood">{m}</span>)}
+        </div>
+      </article>
+    ))}
+  </div>
+
+  <div id="map" class="hidden"></div>
+
+  <div class="legend">
+    <span class="swatch"></span> Items marked <b>➕ suggested</b> are our additions — not on the original list.
+  </div>
+
+  <!-- detail sheet -->
+  <div class="sheet-backdrop" id="sheetBackdrop" role="dialog" aria-modal="true">
+    <div class="sheet" id="sheet">
+      <button class="sheet-close" id="sheetClose" aria-label="Close">✕</button>
+      <div class="sheet-grip"></div>
+      <div class="sheet-head">
+        <h2 id="sheetTitle"></h2>
+        <div class="type" id="sheetType"></div>
+      </div>
+      <div class="sheet-body">
+        <p class="why" id="sheetWhy"></p>
+        <dl class="detail-grid" id="sheetGrid"></dl>
+        <div class="note-block" id="sheetNotes"><span class="lbl">Good to know</span><div id="sheetNotesText"></div></div>
+        <div class="note-block verify" id="sheetVerify"><span class="lbl">Re-confirm before you go</span><div id="sheetVerifyText"></div></div>
+      </div>
+      <div class="actions" id="sheetActions"></div>
+    </div>
+  </div>
+
+  <script>
+    import { openState, romeNow } from '../lib/hours';
+    import type { Place } from '../lib/types';
+    import L from 'leaflet';
+    import 'leaflet/dist/leaflet.css';
+
+    const items: Place[] = JSON.parse(document.getElementById('placesData')!.textContent!);
+    const byId = new Map(items.map((p) => [p.id, p]));
+
+    const CAT_COLOR: Record<string, string> = {
+      sight: '#b5532a', food: '#6f7136', wine: '#7b3f5e', restaurant: '#bd8a33', daytrip: '#3f6b7a',
+    };
+
+    // ---- state ----
+    let activeCat = 'all';
+    const activeMoods = new Set<string>();
+    let openNowOn = false;
+    let nearMeOn = false;
+    let userPos: { lat: number; lng: number } | null = null;
+    let view: 'list' | 'map' = 'list';
+
+    const grid = document.getElementById('grid')!;
+    const statusline = document.getElementById('statusline')!;
+    const cards = Array.from(grid.querySelectorAll<HTMLElement>('.card'));
+
+    // ---- open-now badges (computed in Rome time) ----
+    function applyStatusBadges() {
+      const now = romeNow();
+      for (const card of cards) {
+        const p = byId.get(card.dataset.id!)!;
+        const st = openState(p.hours_structured, now);
+        const badge = card.querySelector<HTMLElement>('.js-status')!;
+        card.dataset.open = st.status === 'open' || st.status === 'always' ? '1' : '0';
+        badge.className = `badge status status-${st.status}`;
+        if (st.status === 'open') badge.textContent = `● Open · till ${st.until}`;
+        else if (st.status === 'always') badge.textContent = 'Open anytime';
+        else if (st.status === 'unknown') badge.textContent = 'Hours vary — check';
+        else badge.textContent = st.opensLabel ? `Closed · opens ${st.opensLabel}` : 'Closed now';
+      }
+    }
+
+    // ---- distance ----
+    function haversine(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+      const R = 6371000;
+      const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+      const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+      const la1 = (a.lat * Math.PI) / 180;
+      const la2 = (b.lat * Math.PI) / 180;
+      const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLng / 2) ** 2;
+      return 2 * R * Math.asin(Math.sqrt(h));
+    }
+    function distLabel(m: number): string {
+      if (m < 1500) return `🚶 ${Math.max(1, Math.round(m / 80))} min`;
+      return `${(m / 1000).toFixed(m < 10000 ? 1 : 0)} km`;
+    }
+    function applyDistance() {
+      for (const card of cards) {
+        const old = card.querySelector('.badge.dist');
+        if (old) old.remove();
+        if (!userPos || !nearMeOn) continue;
+        const d = haversine(userPos, { lat: +card.dataset.lat!, lng: +card.dataset.lng! });
+        card.dataset.dist = String(d);
+        const b = document.createElement('span');
+        b.className = 'badge dist';
+        b.textContent = distLabel(d);
+        card.querySelector('.badges')!.prepend(b);
+      }
+    }
+
+    // ---- filtering + sorting ----
+    function refresh() {
+      let shown = 0;
+      const sorted = [...cards];
+      if (nearMeOn && userPos) {
+        sorted.sort((a, b) => (+a.dataset.dist! || 9e15) - (+b.dataset.dist! || 9e15));
+        sorted.forEach((c) => grid.appendChild(c));
+      }
+      for (const card of sorted) {
+        const p = byId.get(card.dataset.id!)!;
+        const catOk = activeCat === 'all' || p.category === activeCat;
+        const moodOk = activeMoods.size === 0 || p.mood_tags.some((m) => activeMoods.has(m));
+        const openOk = !openNowOn || card.dataset.open === '1';
+        const show = catOk && moodOk && openOk;
+        card.classList.toggle('hidden', !show);
+        if (show) shown++;
+      }
+      let msg = `${shown} place${shown === 1 ? '' : 's'}`;
+      if (openNowOn) msg += ' · open now';
+      if (nearMeOn && userPos) msg += ' · nearest first';
+      else if (nearMeOn && !userPos) msg += ' · locating…';
+      statusline.textContent = shown ? msg : '';
+      grid.querySelector('.empty')?.remove();
+      if (!shown) {
+        const e = document.createElement('div');
+        e.className = 'empty';
+        e.textContent = 'Nothing matches — try clearing a filter.';
+        grid.appendChild(e);
+      }
+      if (view === 'map') renderMap();
+    }
+
+    // ---- map ----
+    let map: L.Map | null = null;
+    let markers: L.LayerGroup | null = null;
+    function ensureMap() {
+      if (map) return;
+      map = L.map('map', { scrollWheelZoom: true }).setView([43.771, 11.254], 14);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap', maxZoom: 19,
+      }).addTo(map);
+      markers = L.layerGroup().addTo(map);
+    }
+    function renderMap() {
+      ensureMap();
+      markers!.clearLayers();
+      const visible = cards.filter((c) => !c.classList.contains('hidden'));
+      const bounds: [number, number][] = [];
+      for (const card of visible) {
+        const p = byId.get(card.dataset.id!)!;
+        const color = CAT_COLOR[p.category] ?? '#b5532a';
+        const icon = L.divIcon({ className: '', html: `<div class="pin" style="background:${color}"></div>`, iconSize: [26, 26], iconAnchor: [13, 24] });
+        const m = L.marker([p.coords.lat, p.coords.lng], { icon }).addTo(markers!);
+        m.bindPopup(`<h4>${p.name}</h4><a href="#" data-open="${p.id}">Details ›</a> &nbsp; <a href="https://www.google.com/maps/dir/?api=1&destination=${p.coords.lat},${p.coords.lng}" target="_blank" rel="noopener">Directions ›</a>`);
+        bounds.push([p.coords.lat, p.coords.lng]);
+      }
+      if (bounds.length) map!.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+      setTimeout(() => map!.invalidateSize(), 60);
+    }
+
+    // ---- detail sheet ----
+    const backdrop = document.getElementById('sheetBackdrop')!;
+    function openSheet(id: string) {
+      const p = byId.get(id);
+      if (!p) return;
+      document.getElementById('sheetTitle')!.textContent = p.name + (p.source === 'added' ? '  ➕' : '');
+      document.getElementById('sheetType')!.textContent = `${p.type} · ${p.neighborhood}`;
+      document.getElementById('sheetWhy')!.textContent = p.why;
+      const st = openState(p.hours_structured);
+      const stTxt = st.status === 'open' ? `Open now · till ${st.until}` : st.status === 'always' ? 'Open anytime' : st.status === 'unknown' ? 'Hours vary' : st.opensLabel ? `Closed · opens ${st.opensLabel}` : 'Closed now';
+      const rows: [string, string][] = [
+        ['Now', stTxt],
+        ['Hours', p.hours],
+        ['Cost', p.cost],
+        ['Reservation', p.reservation],
+      ];
+      if (p.getting_there) rows.push(['Getting there', p.getting_there]);
+      if (p.best_time) rows.push(['Best time', p.best_time]);
+      rows.push(['Address', p.address]);
+      document.getElementById('sheetGrid')!.innerHTML = rows
+        .filter(([, v]) => v)
+        .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`)
+        .join('');
+
+      const notes = document.getElementById('sheetNotes')!;
+      notes.classList.toggle('hidden', !p.notes);
+      document.getElementById('sheetNotesText')!.textContent = p.notes;
+      const ver = document.getElementById('sheetVerify')!;
+      ver.classList.toggle('hidden', !p.verify);
+      document.getElementById('sheetVerifyText')!.textContent = p.verify;
+
+      const dir = `https://www.google.com/maps/dir/?api=1&destination=${p.coords.lat},${p.coords.lng}`;
+      document.getElementById('sheetActions')!.innerHTML =
+        `<a class="btn primary" href="${dir}" target="_blank" rel="noopener">Directions</a>` +
+        (p.official_url ? `<a class="btn" href="${p.official_url}" target="_blank" rel="noopener">Official site</a>` : '');
+      backdrop.classList.add('open');
+    }
+    function closeSheet() { backdrop.classList.remove('open'); }
+    document.getElementById('sheetClose')!.addEventListener('click', closeSheet);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeSheet(); });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+    cards.forEach((c) => c.addEventListener('click', () => openSheet(c.dataset.id!)));
+    document.getElementById('map')!.addEventListener('click', (e) => {
+      const a = (e.target as HTMLElement).closest('a[data-open]') as HTMLElement | null;
+      if (a) { e.preventDefault(); openSheet(a.dataset.open!); }
+    });
+
+    // ---- control wiring ----
+    document.getElementById('catChips')!.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('.chip');
+      if (!b) return;
+      activeCat = b.dataset.cat!;
+      document.querySelectorAll('#catChips .chip').forEach((c) => c.setAttribute('aria-pressed', String(c === b)));
+      refresh();
+    });
+    document.getElementById('moodChips')!.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('.chip');
+      if (!b) return;
+      const m = b.dataset.mood!;
+      if (activeMoods.has(m)) { activeMoods.delete(m); b.setAttribute('aria-pressed', 'false'); }
+      else { activeMoods.add(m); b.setAttribute('aria-pressed', 'true'); }
+      refresh();
+    });
+    const openBtn = document.getElementById('openNow')!;
+    openBtn.addEventListener('click', () => {
+      openNowOn = !openNowOn;
+      openBtn.setAttribute('aria-pressed', String(openNowOn));
+      refresh();
+    });
+    const nearBtn = document.getElementById('nearMe')!;
+    nearBtn.addEventListener('click', () => {
+      nearMeOn = !nearMeOn;
+      nearBtn.setAttribute('aria-pressed', String(nearMeOn));
+      if (nearMeOn && !userPos) {
+        refresh();
+        navigator.geolocation?.getCurrentPosition(
+          (pos) => { userPos = { lat: pos.coords.latitude, lng: pos.coords.longitude }; applyDistance(); refresh(); },
+          () => { nearMeOn = false; nearBtn.setAttribute('aria-pressed', 'false'); statusline.textContent = 'Location unavailable.'; setTimeout(refresh, 1500); },
+          { enableHighAccuracy: true, timeout: 8000 },
+        );
+      } else { applyDistance(); refresh(); }
+    });
+
+    const vList = document.getElementById('viewList')!;
+    const vMap = document.getElementById('viewMap')!;
+    function setView(v: 'list' | 'map') {
+      view = v;
+      vList.setAttribute('aria-pressed', String(v === 'list'));
+      vMap.setAttribute('aria-pressed', String(v === 'map'));
+      grid.classList.toggle('hidden', v === 'map');
+      document.getElementById('map')!.classList.toggle('hidden', v === 'list');
+      if (v === 'map') renderMap();
+    }
+    vList.addEventListener('click', () => setView('list'));
+    vMap.addEventListener('click', () => setView('map'));
+
+    // ---- init ----
+    applyStatusBadges();
+    refresh();
+    setInterval(applyStatusBadges, 60000);
+  </script>
+
+  <script type="application/json" id="placesData" set:html={JSON.stringify(items)} is:inline></script>
+</Base>
