@@ -226,14 +226,14 @@ a { color: var(--terracotta-deep); }
 /* ---------- detail modal ---------- */
 .sheet-backdrop {
   position: fixed; inset: 0; background: rgba(44, 33, 23, 0.45);
-  z-index: 60; display: none; align-items: flex-end; justify-content: center;
+  z-index: 60; display: none; align-items: center; justify-content: center;
 }
 .sheet-backdrop.open { display: flex; }
 .sheet {
   background: var(--cream);
-  width: 100%; max-width: var(--maxw);
+  width: calc(100% - 32px); max-width: var(--maxw);
   max-height: 90vh; overflow-y: auto;
-  border-radius: 18px 18px 0 0;
+  border-radius: 18px;
   box-shadow: var(--shadow-lg);
   padding: 0 0 30px;
   animation: slideup 0.22s ease;
